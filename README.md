@@ -5,8 +5,17 @@ Google Cloud. It reads application logs out of **Cloud Logging** and metrics out
 of **Cloud Monitoring**, and turns them into incidents, error groups, resource
 charts, modeled cost and optimization recommendations.
 
-Built for Cognizant GCP Hackathon **Use Case 2**. This is the deliverable; the
-application it observes (CogniKart) is deployed separately.
+Built by **Team CogniveX** (Team 2) for the Cognizant NPN GCP Hackathon,
+**Use Case 2**. This is the deliverable; the application it observes
+(CogniKart, a four-service fashion store) is deployed separately and connects
+to OpsMind only through Google Cloud's own logging and metrics.
+
+```
+CogniKart (4 Cloud Run services) --stdout JSON--> Cloud Logging --+
+                                   Cloud Monitoring -------------+--> OpsMind (Cloud Run) --> browser
+                                   BigQuery billing export ------+       |-- Vertex AI (Gemini)
+                                                                         +-- Firestore
+```
 
 ## One service, not two
 
@@ -24,13 +33,50 @@ authenticates to the API — for no benefit.
 
 | View | Contents |
 |---|---|
-| Overview | Health score, traffic and errors, modeled spend, service table, checkout funnel |
-| Live Logs | Streaming log view with filters, and a trace waterfall across services |
-| Errors | Deterministic error grouping; server faults kept distinct from client mistakes |
-| Resources | CPU, memory against provisioned, instance counts |
-| Cost & Optimization | Modeled spend by driver, free-tier position, recommendations with calculated savings |
-| Alerts | Editable thresholds |
-| Incidents | Timeline, suspected root cause, cloud cost and revenue at risk |
+| Overview | Status strip, ranked "what to do now" queue, key numbers, what is failing, health by service, checkout funnel, today vs yesterday |
+| Incidents | Breaching, waiting for confirmation, resolved. Grouped by root cause, with impact (cloud cost and revenue at risk), evidence, trace and an AI explanation |
+| Insights | Anomalies against each series' own baseline, incidents with likely cause and next action, failure patterns |
+| Services | Health per workload: requests, error rate, latency percentiles, CPU |
+| Performance | p50 / p95 / p99, throughput against failures, every route |
+| Logs | Live stream with server-side filters (severity, service, status, route, event, search), error groups, a trace across services |
+| Resources | CPU, memory, in-flight requests and instance count per service |
+| Cost | Modeled spend by driver and service, free-tier position, billed cost, Optimization Center |
+| Alerts | Seven editable thresholds, saved so they survive restarts |
+| Setup | Platform, project picker with access checks, Google Cloud services in use (click one for its cost) |
+
+## Incidents: detected by rules, closed by people
+
+The evaluator checks seven rules every 5 seconds: 5xx rate, p95 latency,
+memory, CPU, log volume, modeled cost increase and checkout success rate.
+
+- **Root cause** follows the blame chain in error logs (gateway -> orders ->
+  payments) to the service whose own errors cite no other dependency, and
+  shows the citation counts so it can be checked. Alerts with the same root
+  cause are shown as one problem.
+- **Evidence** (matching entries, before vs during, cost and revenue impact)
+  covers the rule window that caused the alert, not just the moment it opened.
+- **Lifecycle:** `BREACHING` -> `WAITING FOR CONFIRMATION` (the metric has been
+  back within threshold for three checks) -> `RESOLVED` only when a person
+  clicks **Mark resolved**. Incidents never close on a timer. **Acknowledge**
+  records who is on it. A recovered incident that breaks again reopens.
+- **Low traffic** is labelled: a service that stopped receiving requests is
+  not read as a service that recovered.
+- **Notifications** are pushed on the live stream as incidents open and
+  recover, so the bell, the tab title and a small pop-up update within
+  seconds, even in a background tab. Pop-ups are deliberately quiet: openings
+  only, one card at a time, the same problem at most once in ten minutes,
+  and they can be switched off.
+
+## Cost and the Optimization Center
+
+Cost is modeled from measured usage and Google's published list prices
+(`pricing/skus.json`); the formula is in [docs/COST_MODEL.md](docs/COST_MODEL.md).
+The Optimization Center runs eight checks (memory and CPU right-sizing, idle
+services, 4xx waste, DEBUG logging, payment retry amplification, free-tier
+pressure, and the cost of failed requests) and shows every one of them with
+what it observed, even when nothing needs to change. A saving is shown only
+when it can be calculated; otherwise the card says "potential optimization
+opportunity".
 
 ## Three latency tiers, labelled
 
@@ -118,6 +164,23 @@ Steps 1–3 of DEPLOY.md Part 10 — no new environment variable is needed.
 See **[DEPLOY.md](DEPLOY.md)**. Unlike the application it watches, OpsMind
 **does** need IAM roles — read-only access to logging and monitoring.
 
+### CI/CD
+
+`cloudbuild.yaml` builds the Dockerfile, pushes the image to Artifact Registry
+(`cloud-run-source-deploy/opsmind-portal`, tagged with the commit) and deploys
+it to Cloud Run. Connect the repository in Cloud Build and add a trigger per
+branch (`main` for production, `opsmind-staging` for staging; override
+`_SERVICE` on the staging trigger to deploy to a separate service).
+
+The deploy step changes **only the image**. It passes no `--set-env-vars`, so a
+deploy can never wipe `DASHBOARD_TOKEN`, `AI_ENABLED` or the read-only service
+account. Cloud Build's service account needs `roles/run.admin` and
+`roles/iam.serviceAccountUser` on the runtime account; the commands are at the
+top of the file.
+
+A fresh instance reads back `LOGS_BACKFILL_MINUTES` (default 180) of Cloud
+Logging, so a 3-hour view works straight after a deploy or a scale-to-zero.
+
 ## Run locally
 
 The code uses relative imports, so clone into a lowercase directory:
@@ -158,3 +221,17 @@ reading Cloud Logging, so the whole portal works with no GCP project at all.
 | `ACCOUNTS_BACKEND` | Where accounts live: `firestore` (default when `DATA_SOURCE=gcp`) or `memory` (default locally; lost on restart) |
 | `ACCOUNTS_COLLECTION` | Firestore collection for accounts, default `opsmind_users` |
 | `SESSION_SECRET` | Signs sign-in cookies. Defaults to a value derived from `DASHBOARD_TOKEN`, so rotating the token signs everyone out |
+| `AI_MODEL` / `AI_LOCATION` | Gemini model and Vertex AI location, default `gemini-2.5-flash` / `global` |
+| `ALERTS_BACKEND` | Where edited thresholds are saved: `firestore` (default when `DATA_SOURCE=gcp`) or `file` (local) |
+| `ALERTS_COLLECTION` / `ALERTS_FILE` | Firestore collection (default `opsmind_settings`) or local JSON file for thresholds |
+| `LOGS_BACKFILL_MINUTES` | How far back a cold start reads Cloud Logging, default 180 |
+| `LOG_BUFFER_SIZE` / `MINUTE_BUCKETS` | Raw lines kept in memory (default 5000) and minutes of per-minute aggregates (default 180) |
+| `RULES_EVAL_INTERVAL_S` | Alert rule evaluation cadence, default 5s |
+| `BILLING_EXPORT_DATASET` / `BILLING_EXPORT_TABLE` | BigQuery billing export to read billed cost from |
+
+## Team CogniveX
+
+Ranga Arun Kumar · Kuchipudi Yokshith Sai Ram Chowdary · Manish Sakamuri ·
+Dareddy Tejeswara Reddy · Makam Sai Jeevan · Vijay Krishna
+
+Faculty guide: Dr Dhanya · Cognizant guide: Vinith Kishoor
