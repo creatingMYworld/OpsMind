@@ -199,6 +199,16 @@ DATA_SOURCE=local PORT=8000 opsmind/.venv/bin/python -m uvicorn opsmind.main:app
 `DATA_SOURCE=local` accepts log entries POSTed to `/internal/ingest` instead of
 reading Cloud Logging, so the whole portal works with no GCP project at all.
 
+To fill every view with demo data, run this in a second terminal:
+
+```bash
+opsmind/.venv/bin/python opsmind/scripts/demo_data.py 8000
+```
+
+It backfills 3 hours of normal CogniKart traffic, then streams live traffic
+with a 3-minute payments outage every 10 minutes (first one after 1 minute),
+so Incidents, Insights, alerts and the Optimization Center all have data.
+
 ## Environment variables
 
 | Variable | Purpose |
